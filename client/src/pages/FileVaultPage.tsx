@@ -1,19 +1,40 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Download,
   FileKey2,
   FileLock2,
+  FolderLock,
   RefreshCw,
   Trash2,
   Unlock,
   Upload,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { apiClient, triggerBrowserDownload } from '../api/client';
 import { PassphraseInput } from '../components/PassphraseInput';
 import { StatusBanner, type BannerVariant } from '../components/StatusBanner';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  DataTable,
+  Dropzone,
+  EmptyState,
+  FingerprintBadge,
+  Select,
+  type DataTableColumn,
+  type SelectOption,
+} from '../components/ui';
 import type { FileRecord, FileSourceType } from '../types/api';
 import { formatBytes, formatTimestamp, getErrorMessage } from '../utils/format';
+
+const SOURCE_OPTIONS: Array<SelectOption<FileSourceType | 'all'>> = [
+  { value: 'file', label: 'Uploaded Files Only' },
+  { value: 'excel', label: 'Excel Exports Only' },
+  { value: 'all', label: 'All Vault Artifacts' },
+];
 
 export function FileVaultPage() {
   const [files, setFiles] = useState<FileRecord[]>([]);
@@ -22,16 +43,19 @@ export function FileVaultPage() {
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
+  const [encryptErrors, setEncryptErrors] = useState<{ file?: string; passphrase?: string }>({});
   const [encryptLoading, setEncryptLoading] = useState(false);
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [encryptProgress, setEncryptProgress] = useState<number | null>(null);
 
   const [decryptUploadFile, setDecryptUploadFile] = useState<File | null>(null);
   const [decryptUploadPassphrase, setDecryptUploadPassphrase] = useState('');
+  const [decryptErrors, setDecryptErrors] = useState<{ file?: string; passphrase?: string }>({});
   const [decryptUploadLoading, setDecryptUploadLoading] = useState(false);
-  const decryptUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [decryptProgress, setDecryptProgress] = useState<number | null>(null);
 
   const [modalFile, setModalFile] = useState<FileRecord | null>(null);
   const [modalPassphrase, setModalPassphrase] = useState('');
+  const [modalError, setModalError] = useState<string | undefined>(undefined);
   const [modalLoading, setModalLoading] = useState(false);
 
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -57,26 +81,35 @@ export function FileVaultPage() {
     e.preventDefault();
     setBanner(null);
 
-    if (!uploadFile || !encryptPassphrase) {
-      setBanner({ variant: 'error', message: 'Select a file and enter an encryption passphrase.' });
-      return;
-    }
+    const nextErrors: { file?: string; passphrase?: string } = {};
+    if (!uploadFile) nextErrors.file = 'Choose or drop a file (up to 25 MB) to encrypt.';
+    if (!encryptPassphrase) nextErrors.passphrase = 'Enter an encryption passphrase.';
+    setEncryptErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0 || !uploadFile) return;
 
     setEncryptLoading(true);
+    setEncryptProgress(35);
+    const timer = setInterval(() => {
+      setEncryptProgress((prev) => (prev !== null && prev < 88 ? prev + 12 : prev));
+    }, 180);
+
     try {
       const res = await apiClient.encryptFile(uploadFile, encryptPassphrase);
-      setBanner({
-        variant: 'success',
-        message: `Encrypted "${res.file.originalFilename}" (${res.file.keyFingerprint}) and stored in your vault.`,
-      });
+      setEncryptProgress(100);
+      const msg = `Encrypted "${res.file.originalFilename}" (${res.file.keyFingerprint}) and stored in your vault.`;
+      setBanner({ variant: 'success', message: msg });
+      toast.success(`Encrypted "${res.file.originalFilename}"`);
       setUploadFile(null);
       setEncryptPassphrase('');
-      if (uploadInputRef.current) uploadInputRef.current.value = '';
       await loadFiles();
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'File encryption failed.') });
+      const msg = getErrorMessage(err, 'File encryption failed.');
+      setBanner({ variant: 'error', message: msg });
+      toast.error(msg);
     } finally {
+      clearInterval(timer);
       setEncryptLoading(false);
+      setTimeout(() => setEncryptProgress(null), 350);
     }
   };
 
@@ -84,26 +117,34 @@ export function FileVaultPage() {
     e.preventDefault();
     setBanner(null);
 
-    if (!decryptUploadFile || !decryptUploadPassphrase) {
-      setBanner({ variant: 'error', message: 'Select an encrypted .enc file and enter its passphrase.' });
-      return;
-    }
+    const nextErrors: { file?: string; passphrase?: string } = {};
+    if (!decryptUploadFile) nextErrors.file = 'Choose or drop an encrypted .enc artifact.';
+    if (!decryptUploadPassphrase) nextErrors.passphrase = 'Enter the decryption passphrase.';
+    setDecryptErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0 || !decryptUploadFile) return;
 
     setDecryptUploadLoading(true);
+    setDecryptProgress(40);
+    const timer = setInterval(() => {
+      setDecryptProgress((prev) => (prev !== null && prev < 88 ? prev + 12 : prev));
+    }, 180);
+
     try {
       const downloaded = await apiClient.decryptUploadedFile(decryptUploadFile, decryptUploadPassphrase);
+      setDecryptProgress(100);
       triggerBrowserDownload(downloaded.blob, downloaded.filename);
-      setBanner({
-        variant: 'success',
-        message: `Decrypted and downloaded "${downloaded.filename}".`,
-      });
+      setBanner({ variant: 'success', message: `Decrypted and downloaded "${downloaded.filename}".` });
+      toast.success(`Restored "${downloaded.filename}"`);
       setDecryptUploadFile(null);
       setDecryptUploadPassphrase('');
-      if (decryptUploadInputRef.current) decryptUploadInputRef.current.value = '';
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Failed to decrypt uploaded file.') });
+      const msg = getErrorMessage(err, 'Failed to decrypt uploaded file.');
+      setBanner({ variant: 'error', message: msg });
+      toast.error(msg);
     } finally {
+      clearInterval(timer);
       setDecryptUploadLoading(false);
+      setTimeout(() => setDecryptProgress(null), 350);
     }
   };
 
@@ -116,12 +157,11 @@ export function FileVaultPage() {
         `${item.originalFilename}.enc`
       );
       triggerBrowserDownload(downloaded.blob, downloaded.filename);
-      setBanner({
-        variant: 'info',
-        message: `Downloaded encrypted artifact "${downloaded.filename}".`,
-      });
+      toast.info(`Downloaded encrypted artifact "${downloaded.filename}"`);
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Failed to download encrypted artifact.') });
+      const msg = getErrorMessage(err, 'Failed to download encrypted artifact.');
+      setBanner({ variant: 'error', message: msg });
+      toast.error(msg);
     } finally {
       setBusyId(null);
     }
@@ -131,7 +171,13 @@ export function FileVaultPage() {
     e.preventDefault();
     if (!modalFile) return;
 
+    if (!modalPassphrase) {
+      setModalError('Enter the passphrase used to encrypt this file.');
+      return;
+    }
+    setModalError(undefined);
     setModalLoading(true);
+
     try {
       const downloaded = await apiClient.decryptStoredFile(
         modalFile.id,
@@ -139,14 +185,14 @@ export function FileVaultPage() {
         modalFile.originalFilename
       );
       triggerBrowserDownload(downloaded.blob, downloaded.filename);
-      setBanner({
-        variant: 'success',
-        message: `Decrypted and downloaded "${downloaded.filename}".`,
-      });
+      toast.success(`Decrypted "${downloaded.filename}"`);
+      setBanner({ variant: 'success', message: `Decrypted and downloaded "${downloaded.filename}".` });
       setModalFile(null);
       setModalPassphrase('');
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Invalid passphrase or corrupted artifact.') });
+      const msg = getErrorMessage(err, 'Invalid passphrase or corrupted artifact.');
+      setModalError(msg);
+      toast.error(msg);
     } finally {
       setModalLoading(false);
     }
@@ -158,16 +204,110 @@ export function FileVaultPage() {
     try {
       await apiClient.deleteFile(item.id);
       setFiles((prev) => prev.filter((f) => f.id !== item.id));
-      setBanner({
-        variant: 'info',
-        message: `Removed "${item.originalFilename}" from vault.`,
-      });
+      toast.info(`Removed "${item.originalFilename}" from vault`);
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Failed to delete file.') });
+      const msg = getErrorMessage(err, 'Failed to delete file.');
+      setBanner({ variant: 'error', message: msg });
+      toast.error(msg);
     } finally {
       setBusyId(null);
     }
   };
+
+  const columns: Array<DataTableColumn<FileRecord>> = useMemo(
+    () => [
+      {
+        key: 'originalFilename',
+        header: 'Filename',
+        sortValue: (f) => f.originalFilename,
+        render: (item) => (
+          <div>
+            <div className="mono" style={{ fontWeight: 600 }}>
+              {item.originalFilename}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {item.mimeType}
+              {item.sourceTable ? ` · table: ${item.sourceTable}` : ''}
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: 'sourceType',
+        header: 'Type',
+        sortValue: (f) => f.sourceType,
+        render: (item) => (
+          <Badge variant={item.sourceType === 'excel' ? 'amber' : 'cyan'}>{item.sourceType}</Badge>
+        ),
+      },
+      {
+        key: 'originalSizeBytes',
+        header: 'Original / Encrypted',
+        sortValue: (f) => f.originalSizeBytes,
+        render: (item) => (
+          <span className="mono" style={{ fontSize: 12 }}>
+            {formatBytes(item.originalSizeBytes)} / {formatBytes(item.encryptedSizeBytes)}
+          </span>
+        ),
+      },
+      {
+        key: 'keyFingerprint',
+        header: 'Key Fingerprint',
+        render: (item) => <FingerprintBadge fingerprint={item.keyFingerprint} />,
+      },
+      {
+        key: 'createdAt',
+        header: 'Created',
+        sortValue: (f) => f.createdAt,
+        render: (item) => (
+          <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {formatTimestamp(item.createdAt)}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Actions',
+        render: (item) => (
+          <div className="btn-group">
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busyId === item.id}
+              onClick={() => void handleDownloadEncrypted(item)}
+              title="Download encrypted .enc blob"
+            >
+              <Download size={13} />
+              <span>.enc</span>
+            </Button>
+            <Button
+              variant="emerald"
+              size="sm"
+              disabled={busyId === item.id}
+              onClick={() => {
+                setModalFile(item);
+                setModalPassphrase('');
+                setModalError(undefined);
+              }}
+            >
+              <Unlock size={13} />
+              <span>Decrypt</span>
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={busyId === item.id}
+              onClick={() => void handleDelete(item)}
+              aria-label={`Delete ${item.originalFilename}`}
+            >
+              <Trash2 size={13} />
+            </Button>
+          </div>
+        ),
+      },
+    ],
+    [busyId]
+  );
 
   return (
     <>
@@ -190,251 +330,193 @@ export function FileVaultPage() {
       )}
 
       <div className="grid-2">
-        {/* Upload & Encrypt */}
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">
-                <Upload size={18} style={{ color: 'var(--accent-cyan-hover)' }} />
+        <Card>
+          <CardHeader
+            title={
+              <>
+                <Upload size={18} style={{ color: 'var(--accent-cyan)' }} />
                 <span>Upload &amp; Encrypt File</span>
-              </h2>
-              <p className="card-subtitle">Encrypts binary contents with AES-256-GCM before storing on disk.</p>
-            </div>
-          </div>
+              </>
+            }
+            subtitle="Encrypts binary contents with AES-256-GCM before storing on disk."
+          />
 
-          <form className="form-stack" onSubmit={handleUploadEncrypt}>
-            <div className="field">
-              <label className="field-label" htmlFor="vault-upload-file">
-                <span>Source File (max 25 MB)</span>
-                {uploadFile && <span className="field-hint mono">{formatBytes(uploadFile.size)}</span>}
-              </label>
-              <input
-                ref={uploadInputRef}
-                id="vault-upload-file"
-                type="file"
-                className="input"
-                onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                required
-              />
-            </div>
+          <form className="form-stack" noValidate onSubmit={handleUploadEncrypt}>
+            <Dropzone
+              id="vault-upload-file"
+              label="Source File"
+              file={uploadFile}
+              onFileSelect={(f) => {
+                setUploadFile(f);
+                if (encryptErrors.file) setEncryptErrors((prev) => ({ ...prev, file: undefined }));
+              }}
+              progress={encryptProgress}
+              error={encryptErrors.file}
+              disabled={encryptLoading}
+            />
 
             <PassphraseInput
               id="vault-encrypt-passphrase"
               label="Encryption Passphrase"
               value={encryptPassphrase}
-              onChange={setEncryptPassphrase}
+              onChange={(val) => {
+                setEncryptPassphrase(val);
+                if (encryptErrors.passphrase) setEncryptErrors((prev) => ({ ...prev, passphrase: undefined }));
+              }}
               placeholder="Passphrase to lock this file"
+              showStrength
+              error={encryptErrors.passphrase}
             />
 
-            <button type="submit" className="btn btn-primary" disabled={encryptLoading}>
-              <FileLock2 size={15} />
-              <span>{encryptLoading ? 'Encrypting & Uploading...' : 'Encrypt & Store in Vault'}</span>
-            </button>
-          </form>
-        </section>
-
-        {/* Upload .enc & Decrypt */}
-        <section className="card">
-          <div className="card-header">
             <div>
-              <h2 className="card-title">
+              <Button type="submit" variant="primary" loading={encryptLoading}>
+                {!encryptLoading && <FileLock2 size={15} />}
+                <span>{encryptLoading ? 'Encrypting & Uploading...' : 'Encrypt & Store in Vault'}</span>
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title={
+              <>
                 <FileKey2 size={18} style={{ color: 'var(--accent-emerald)' }} />
                 <span>Decrypt Uploaded .enc File</span>
-              </h2>
-              <p className="card-subtitle">Restore any locally saved CVF1 .enc artifact back to its original file.</p>
-            </div>
-          </div>
+              </>
+            }
+            subtitle="Restore any locally saved CVF1 .enc artifact back to its original file."
+          />
 
-          <form className="form-stack" onSubmit={handleDecryptUpload}>
-            <div className="field">
-              <label className="field-label" htmlFor="vault-decrypt-upload-file">
-                <span>Encrypted .enc Artifact</span>
-                {decryptUploadFile && (
-                  <span className="field-hint mono">{formatBytes(decryptUploadFile.size)}</span>
-                )}
-              </label>
-              <input
-                ref={decryptUploadInputRef}
-                id="vault-decrypt-upload-file"
-                type="file"
-                className="input"
-                onChange={(e) => setDecryptUploadFile(e.target.files?.[0] ?? null)}
-                required
-              />
-            </div>
+          <form className="form-stack" noValidate onSubmit={handleDecryptUpload}>
+            <Dropzone
+              id="vault-decrypt-upload-file"
+              label="Encrypted .enc Artifact"
+              file={decryptUploadFile}
+              onFileSelect={(f) => {
+                setDecryptUploadFile(f);
+                if (decryptErrors.file) setDecryptErrors((prev) => ({ ...prev, file: undefined }));
+              }}
+              accept=".enc,application/octet-stream"
+              hint="Accepts .enc files (max 25 MB)"
+              progress={decryptProgress}
+              error={decryptErrors.file}
+              disabled={decryptUploadLoading}
+            />
 
             <PassphraseInput
               id="vault-decrypt-upload-passphrase"
               label="Decryption Passphrase"
               value={decryptUploadPassphrase}
-              onChange={setDecryptUploadPassphrase}
+              onChange={(val) => {
+                setDecryptUploadPassphrase(val);
+                if (decryptErrors.passphrase) setDecryptErrors((prev) => ({ ...prev, passphrase: undefined }));
+              }}
               placeholder="Passphrase used when file was encrypted"
+              error={decryptErrors.passphrase}
             />
 
-            <button type="submit" className="btn btn-emerald" disabled={decryptUploadLoading}>
-              <Unlock size={15} />
-              <span>{decryptUploadLoading ? 'Decrypting...' : 'Decrypt & Download File'}</span>
-            </button>
+            <div>
+              <Button type="submit" variant="emerald" loading={decryptUploadLoading}>
+                {!decryptUploadLoading && <Unlock size={15} />}
+                <span>{decryptUploadLoading ? 'Decrypting...' : 'Decrypt & Download File'}</span>
+              </Button>
+            </div>
           </form>
-        </section>
+        </Card>
       </div>
 
-      {/* Vault List */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Stored Vault Artifacts</h2>
-            <p className="card-subtitle">Encrypted files owned by your account.</p>
-          </div>
-          <div className="btn-group">
-            <select
-              aria-label="Filter vault source type"
-              className="select"
-              style={{ width: 'auto' }}
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value as FileSourceType | 'all')}
-            >
-              <option value="file">Uploaded Files Only</option>
-              <option value="excel">Excel Exports Only</option>
-              <option value="all">All Vault Artifacts</option>
-            </select>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadFiles()} disabled={listLoading}>
-              <RefreshCw size={14} />
-              <span>Refresh</span>
-            </button>
-          </div>
-        </div>
+      <Card>
+        <CardHeader
+          title="Stored Vault Artifacts"
+          subtitle="Encrypted files owned by your account."
+          actions={
+            <>
+              <Select
+                ariaLabel="Filter vault source type"
+                value={sourceFilter}
+                options={SOURCE_OPTIONS}
+                onChange={setSourceFilter}
+                style={{ minWidth: 195 }}
+              />
+              <Button variant="secondary" size="sm" loading={listLoading} onClick={() => void loadFiles()}>
+                <RefreshCw size={14} />
+                <span>Refresh</span>
+              </Button>
+            </>
+          }
+        />
 
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Filename</th>
-                <th>Type</th>
-                <th>Original / Encrypted</th>
-                <th>Key Fingerprint</th>
-                <th>Created</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {files.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="empty-state">
-                    {listLoading ? 'Loading encrypted vault artifacts...' : 'No encrypted artifacts in this view yet.'}
-                  </td>
-                </tr>
-              ) : (
-                files.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <div className="mono" style={{ fontWeight: 600 }}>
-                        {item.originalFilename}
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {item.mimeType}
-                        {item.sourceTable ? ` • table: ${item.sourceTable}` : ''}
-                      </div>
-                    </td>
-                    <td>
-                      <span className={`badge ${item.sourceType === 'excel' ? 'badge-amber' : 'badge-cyan'}`}>
-                        {item.sourceType}
-                      </span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
-                      {formatBytes(item.originalSizeBytes)} / {formatBytes(item.encryptedSizeBytes)}
-                    </td>
-                    <td>
-                      <span className="fingerprint">{item.keyFingerprint}</span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {formatTimestamp(item.createdAt)}
-                    </td>
-                    <td>
-                      <div className="btn-group">
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => void handleDownloadEncrypted(item)}
-                          disabled={busyId === item.id}
-                          title="Download encrypted .enc blob"
-                        >
-                          <Download size={13} />
-                          <span>.enc</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-emerald btn-sm"
-                          onClick={() => {
-                            setModalFile(item);
-                            setModalPassphrase('');
-                          }}
-                          disabled={busyId === item.id}
-                        >
-                          <Unlock size={13} />
-                          <span>Decrypt</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => void handleDelete(item)}
-                          disabled={busyId === item.id}
-                          aria-label={`Delete ${item.originalFilename}`}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+        <DataTable
+          columns={columns}
+          rows={files}
+          rowKey={(item) => item.id}
+          loading={listLoading}
+          initialSortKey="createdAt"
+          initialSortDir="desc"
+          emptyState={
+            <EmptyState
+              icon={<FolderLock size={20} />}
+              title="No encrypted artifacts in this view"
+              description="Drag a file into the Upload & Encrypt dropzone above to secure it in your vault."
+              action={
+                sourceFilter !== 'all' ? (
+                  <Button variant="secondary" size="sm" onClick={() => setSourceFilter('all')}>
+                    Show All Artifacts
+                  </Button>
+                ) : undefined
+              }
+            />
+          }
+        />
+      </Card>
 
       {modalFile && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="decrypt-file-modal-title">
           <div className="modal-card">
-            <div className="card-header">
+            <div className="ui-card-header">
               <div>
-                <h3 id="decrypt-file-modal-title" className="card-title">
+                <h3 id="decrypt-file-modal-title" className="ui-card-title">
                   Decrypt Vault File
                 </h3>
-                <p className="card-subtitle mono">{modalFile.originalFilename}</p>
+                <p className="ui-card-subtitle mono">{modalFile.originalFilename}</p>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => setModalFile(null)}
                 aria-label="Close modal"
               >
                 <X size={15} />
-              </button>
+              </Button>
             </div>
 
-            <form className="form-stack" onSubmit={handleModalDecrypt}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: 'var(--text-secondary)' }}>
+            <form className="form-stack" noValidate onSubmit={handleModalDecrypt}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: 'var(--text-muted)' }}>
                 <span>Expected Key Fingerprint:</span>
-                <span className="fingerprint">{modalFile.keyFingerprint}</span>
+                <FingerprintBadge fingerprint={modalFile.keyFingerprint} />
               </div>
 
               <PassphraseInput
                 id="modal-decrypt-passphrase"
                 label="Decryption Passphrase"
                 value={modalPassphrase}
-                onChange={setModalPassphrase}
+                onChange={(val) => {
+                  setModalPassphrase(val);
+                  if (modalError) setModalError(undefined);
+                }}
                 placeholder="Enter matching passphrase"
+                error={modalError}
               />
 
               <div className="btn-group" style={{ justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setModalFile(null)}>
+                <Button variant="secondary" onClick={() => setModalFile(null)}>
                   Cancel
-                </button>
-                <button type="submit" className="btn btn-emerald" disabled={modalLoading}>
-                  <Unlock size={14} />
+                </Button>
+                <Button type="submit" variant="emerald" loading={modalLoading}>
+                  {!modalLoading && <Unlock size={14} />}
                   <span>{modalLoading ? 'Decrypting...' : 'Decrypt & Download'}</span>
-                </button>
+                </Button>
               </div>
             </form>
           </div>

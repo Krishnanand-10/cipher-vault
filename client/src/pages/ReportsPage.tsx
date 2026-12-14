@@ -1,7 +1,29 @@
-import { useCallback, useEffect, useState } from 'react';
-import { BarChart3, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BarChart3, ChevronLeft, ChevronRight, FileSearch, RefreshCw } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { apiClient } from '../api/client';
 import { StatusBanner } from '../components/StatusBanner';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  DataTable,
+  DateInput,
+  EmptyState,
+  FingerprintBadge,
+  Select,
+  type DataTableColumn,
+  type SelectOption,
+} from '../components/ui';
 import type {
   AuditLogRecord,
   AuditOperation,
@@ -12,6 +34,31 @@ import type {
   ReportSummaryResponse,
 } from '../types/api';
 import { formatBytes, formatTimestamp, getErrorMessage } from '../utils/format';
+
+const SCOPE_OPTIONS: Array<SelectOption<AuditScope>> = [
+  { value: 'all', label: 'All Registered Users' },
+  { value: 'mine', label: 'My Activity Only' },
+];
+
+const OPERATION_OPTIONS: Array<SelectOption<AuditOperation | ''>> = [
+  { value: '', label: 'All Operations' },
+  { value: 'encrypt', label: 'Encrypt' },
+  { value: 'decrypt', label: 'Decrypt' },
+];
+
+const SOURCE_OPTIONS: Array<SelectOption<AuditSourceType | ''>> = [
+  { value: '', label: 'All Sources' },
+  { value: 'text', label: 'Text' },
+  { value: 'file', label: 'File' },
+  { value: 'mail', label: 'Mail' },
+  { value: 'excel', label: 'Excel' },
+];
+
+const STATUS_OPTIONS: Array<SelectOption<AuditStatus | ''>> = [
+  { value: '', label: 'All Statuses' },
+  { value: 'success', label: 'Success' },
+  { value: 'failed', label: 'Failed' },
+];
 
 export function ReportsPage() {
   const [scope, setScope] = useState<AuditScope>('all');
@@ -82,6 +129,91 @@ export function ReportsPage() {
   const totals = summary?.totals;
   const maxSourceTotal = Math.max(...(summary?.bySourceType.map((s) => s.total) ?? [1]), 1);
 
+  const logColumns: Array<DataTableColumn<AuditLogRecord>> = useMemo(
+    () => [
+      {
+        key: 'operation',
+        header: 'Operation',
+        sortValue: (l) => l.operation,
+        render: (log) => (
+          <Badge variant={log.operation === 'encrypt' ? 'cyan' : 'emerald'}>{log.operation}</Badge>
+        ),
+      },
+      {
+        key: 'sourceType',
+        header: 'Source',
+        sortValue: (l) => l.sourceType,
+        render: (log) => <Badge variant="slate">{log.sourceType}</Badge>,
+      },
+      {
+        key: 'artifactName',
+        header: 'Artifact / Filename',
+        sortValue: (l) => l.artifactName,
+        render: (log) => (
+          <div>
+            <div className="mono" style={{ fontWeight: 500 }}>
+              {log.artifactName}
+            </div>
+            {log.errorMessage && (
+              <div style={{ fontSize: 11, color: 'var(--badge-rose-fg)', marginTop: 2 }}>
+                {log.errorMessage}
+              </div>
+            )}
+          </div>
+        ),
+      },
+      {
+        key: 'sizeBytes',
+        header: 'Size',
+        sortValue: (l) => l.sizeBytes,
+        render: (log) => (
+          <span className="mono" style={{ fontSize: 12 }}>
+            {formatBytes(log.sizeBytes)}
+          </span>
+        ),
+      },
+      {
+        key: 'algorithm',
+        header: 'Algorithm',
+        render: (log) => (
+          <span className="mono" style={{ fontSize: 12 }}>
+            {log.algorithm}
+          </span>
+        ),
+      },
+      {
+        key: 'keyFingerprint',
+        header: 'Key Fingerprint',
+        render: (log) => <FingerprintBadge fingerprint={log.keyFingerprint} />,
+      },
+      {
+        key: 'userEmail',
+        header: 'User',
+        sortValue: (l) => l.userEmail,
+        render: (log) => log.userEmail,
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        sortValue: (l) => l.status,
+        render: (log) => (
+          <Badge variant={log.status === 'success' ? 'emerald' : 'rose'}>{log.status}</Badge>
+        ),
+      },
+      {
+        key: 'createdAt',
+        header: 'Timestamp',
+        sortValue: (l) => l.createdAt,
+        render: (log) => (
+          <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {formatTimestamp(log.createdAt)}
+          </span>
+        ),
+      },
+    ],
+    []
+  );
+
   return (
     <>
       <div className="page-header">
@@ -93,74 +225,53 @@ export function ReportsPage() {
         </div>
 
         <div className="btn-group">
-          <button type="button" className="btn btn-secondary" onClick={resetFilters}>
+          <Button variant="secondary" onClick={resetFilters}>
             Clear Filters
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => void loadReports()} disabled={loading}>
+          </Button>
+          <Button variant="primary" loading={loading} onClick={() => void loadReports()}>
             <RefreshCw size={15} />
             <span>{loading ? 'Loading...' : 'Refresh Reports'}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
       {error && <StatusBanner variant="error" message={error} onDismiss={() => setError(null)} />}
 
-      {/* Global Scope & Date Range Controls */}
-      <section className="card" style={{ padding: 16 }}>
+      <Card compact>
         <div className="form-row">
-          <div className="field">
-            <label className="field-label" htmlFor="report-scope">
-              Scope
-            </label>
-            <select
-              id="report-scope"
-              className="select"
-              value={scope}
-              onChange={(e) => {
-                setScope(e.target.value as AuditScope);
-                setPage(1);
-              }}
-            >
-              <option value="all">All Registered Users</option>
-              <option value="mine">My Activity Only</option>
-            </select>
-          </div>
+          <Select
+            id="report-scope"
+            label="Scope"
+            value={scope}
+            options={SCOPE_OPTIONS}
+            onChange={(val) => {
+              setScope(val);
+              setPage(1);
+            }}
+          />
 
-          <div className="field">
-            <label className="field-label" htmlFor="report-from">
-              From Date
-            </label>
-            <input
-              id="report-from"
-              type="date"
-              className="input mono"
-              value={fromDate}
-              onChange={(e) => {
-                setFromDate(e.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
+          <DateInput
+            id="report-from"
+            label="From Date"
+            value={fromDate}
+            onChange={(val) => {
+              setFromDate(val);
+              setPage(1);
+            }}
+          />
 
-          <div className="field">
-            <label className="field-label" htmlFor="report-to">
-              To Date
-            </label>
-            <input
-              id="report-to"
-              type="date"
-              className="input mono"
-              value={toDate}
-              onChange={(e) => {
-                setToDate(e.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
+          <DateInput
+            id="report-to"
+            label="To Date"
+            value={toDate}
+            onChange={(val) => {
+              setToDate(val);
+              setPage(1);
+            }}
+          />
         </div>
-      </section>
+      </Card>
 
-      {/* Summary KPIs */}
       <section className="kpi-grid" aria-label="Report totals">
         <div className="kpi-card">
           <span className="kpi-label">Total Operations</span>
@@ -169,14 +280,14 @@ export function ReportsPage() {
         </div>
         <div className="kpi-card">
           <span className="kpi-label">Total Encryptions</span>
-          <span className="kpi-value" style={{ color: 'var(--accent-cyan-hover)' }}>
+          <span className="kpi-value" style={{ color: 'var(--chart-enc)' }}>
             {totals ? totals.encryptions : '—'}
           </span>
           <span className="kpi-meta">Protected artifacts</span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">Total Decryptions</span>
-          <span className="kpi-value" style={{ color: 'var(--accent-emerald)' }}>
+          <span className="kpi-value" style={{ color: 'var(--chart-dec)' }}>
             {totals ? totals.decryptions : '—'}
           </span>
           <span className="kpi-meta">Restored payloads &amp; files</span>
@@ -197,45 +308,70 @@ export function ReportsPage() {
         </div>
       </section>
 
-      {/* Breakdowns */}
       <div className="grid-2">
-        <section className="card">
-          <div className="card-header">
-            <h2 className="card-title">
-              <BarChart3 size={18} style={{ color: 'var(--accent-cyan-hover)' }} />
-              <span>Breakdown by Source Type</span>
-            </h2>
-          </div>
-          <div className="form-stack">
-            {!summary || summary.bySourceType.length === 0 ? (
-              <div className="empty-state">No source breakdown data in range.</div>
-            ) : (
-              summary.bySourceType.map((item) => {
+        <Card>
+          <CardHeader
+            title={
+              <>
+                <BarChart3 size={18} style={{ color: 'var(--accent-cyan)' }} />
+                <span>Breakdown by Source Type</span>
+              </>
+            }
+          />
+
+          {!summary || summary.bySourceType.length === 0 ? (
+            <EmptyState
+              icon={<BarChart3 size={20} />}
+              title="No source breakdown in range"
+              description="Adjust your date range or perform a cryptographic operation."
+            />
+          ) : (
+            <div className="form-stack">
+              <div style={{ width: '100%', height: 180 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={summary.bySourceType} margin={{ top: 4, right: 8, left: -16, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                    <XAxis dataKey="sourceType" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                    <YAxis allowDecimals={false} tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)',
+                        borderRadius: 8,
+                        color: 'var(--text-primary)',
+                        fontSize: 12,
+                      }}
+                    />
+                    <Bar dataKey="encryptions" name="Encryptions" fill="var(--chart-enc)" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="decryptions" name="Decryptions" fill="var(--chart-dec)" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+
+              {summary.bySourceType.map((item) => {
                 const encWidth = Math.round((item.encryptions / maxSourceTotal) * 100);
                 const decWidth = Math.round((item.decryptions / maxSourceTotal) * 100);
                 return (
                   <div key={item.sourceType} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="badge badge-slate">{item.sourceType}</span>
-                      <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      <Badge variant="slate">{item.sourceType}</Badge>
+                      <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                         {item.encryptions} enc / {item.decryptions} dec ({item.total} total)
                       </span>
                     </div>
                     <div className="bar-track" style={{ display: 'flex' }}>
-                      <div className="bar-fill-enc" style={{ width: `${encWidth}%` }} title={`Encryptions: ${item.encryptions}`} />
-                      <div className="bar-fill-dec" style={{ width: `${decWidth}%` }} title={`Decryptions: ${item.decryptions}`} />
+                      <div className="bar-fill-enc" style={{ width: `${encWidth}%` }} />
+                      <div className="bar-fill-dec" style={{ width: `${decWidth}%` }} />
                     </div>
                   </div>
                 );
-              })
-            )}
-          </div>
-        </section>
+              })}
+            </div>
+          )}
+        </Card>
 
-        <section className="card">
-          <div className="card-header">
-            <h2 className="card-title">Breakdown by Date &amp; User</h2>
-          </div>
+        <Card>
+          <CardHeader title="Breakdown by Date &amp; User" />
           <div className="grid-2" style={{ gap: 14 }}>
             <div className="table-wrap">
               <table>
@@ -250,7 +386,7 @@ export function ReportsPage() {
                 <tbody>
                   {!summary || summary.byDate.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="empty-state">
+                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 24 }}>
                         No dates recorded.
                       </td>
                     </tr>
@@ -285,7 +421,7 @@ export function ReportsPage() {
                 <tbody>
                   {!summary || summary.byUser.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="empty-state">
+                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 24 }}>
                         No users recorded.
                       </td>
                     </tr>
@@ -305,137 +441,69 @@ export function ReportsPage() {
               </table>
             </div>
           </div>
-        </section>
+        </Card>
       </div>
 
-      {/* Audit Logs Table */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Detailed Audit Log</h2>
-            <p className="card-subtitle">
-              Immutable trail of encrypted/decrypted artifacts, sizes, key fingerprints, and status.
-            </p>
-          </div>
-          <div className="btn-group">
-            <select
-              aria-label="Filter by operation"
-              className="select"
-              style={{ width: 'auto' }}
-              value={operationFilter}
-              onChange={(e) => {
-                setOperationFilter(e.target.value as AuditOperation | '');
-                setPage(1);
-              }}
-            >
-              <option value="">All Operations</option>
-              <option value="encrypt">Encrypt</option>
-              <option value="decrypt">Decrypt</option>
-            </select>
+      <Card>
+        <CardHeader
+          title="Detailed Audit Log"
+          subtitle="Immutable trail of encrypted/decrypted artifacts, sizes, key fingerprints, and status."
+          actions={
+            <>
+              <Select
+                ariaLabel="Filter by operation"
+                value={operationFilter}
+                options={OPERATION_OPTIONS}
+                onChange={(val) => {
+                  setOperationFilter(val);
+                  setPage(1);
+                }}
+                style={{ minWidth: 155 }}
+              />
+              <Select
+                ariaLabel="Filter by source type"
+                value={sourceTypeFilter}
+                options={SOURCE_OPTIONS}
+                onChange={(val) => {
+                  setSourceTypeFilter(val);
+                  setPage(1);
+                }}
+                style={{ minWidth: 145 }}
+              />
+              <Select
+                ariaLabel="Filter by status"
+                value={statusFilter}
+                options={STATUS_OPTIONS}
+                onChange={(val) => {
+                  setStatusFilter(val);
+                  setPage(1);
+                }}
+                style={{ minWidth: 145 }}
+              />
+            </>
+          }
+        />
 
-            <select
-              aria-label="Filter by source type"
-              className="select"
-              style={{ width: 'auto' }}
-              value={sourceTypeFilter}
-              onChange={(e) => {
-                setSourceTypeFilter(e.target.value as AuditSourceType | '');
-                setPage(1);
-              }}
-            >
-              <option value="">All Sources</option>
-              <option value="text">Text</option>
-              <option value="file">File</option>
-              <option value="mail">Mail</option>
-              <option value="excel">Excel</option>
-            </select>
-
-            <select
-              aria-label="Filter by status"
-              className="select"
-              style={{ width: 'auto' }}
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value as AuditStatus | '');
-                setPage(1);
-              }}
-            >
-              <option value="">All Statuses</option>
-              <option value="success">Success</option>
-              <option value="failed">Failed</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Operation</th>
-                <th>Source</th>
-                <th>Artifact / Filename</th>
-                <th>Size</th>
-                <th>Algorithm</th>
-                <th>Key Fingerprint</th>
-                <th>User</th>
-                <th>Status</th>
-                <th>Timestamp</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="empty-state">
-                    {loading ? 'Loading audit logs...' : 'No audit log entries match your current filters.'}
-                  </td>
-                </tr>
-              ) : (
-                logs.map((log) => (
-                  <tr key={log.id}>
-                    <td>
-                      <span className={`badge ${log.operation === 'encrypt' ? 'badge-cyan' : 'badge-emerald'}`}>
-                        {log.operation}
-                      </span>
-                    </td>
-                    <td>
-                      <span className="badge badge-slate">{log.sourceType}</span>
-                    </td>
-                    <td>
-                      <div className="mono" style={{ fontWeight: 500 }}>
-                        {log.artifactName}
-                      </div>
-                      {log.errorMessage && (
-                        <div style={{ fontSize: 11, color: '#fda4af', marginTop: 2 }}>{log.errorMessage}</div>
-                      )}
-                    </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
-                      {formatBytes(log.sizeBytes)}
-                    </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
-                      {log.algorithm}
-                    </td>
-                    <td>
-                      {log.keyFingerprint ? (
-                        <span className="fingerprint">{log.keyFingerprint}</span>
-                      ) : (
-                        <span style={{ color: 'var(--text-muted)' }}>—</span>
-                      )}
-                    </td>
-                    <td>{log.userEmail}</td>
-                    <td>
-                      <span className={`badge ${log.status === 'success' ? 'badge-emerald' : 'badge-rose'}`}>
-                        {log.status}
-                      </span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {formatTimestamp(log.createdAt)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={logColumns}
+          rows={logs}
+          rowKey={(log) => log.id}
+          loading={loading}
+          initialSortKey="createdAt"
+          initialSortDir="desc"
+          emptyState={
+            <EmptyState
+              icon={<FileSearch size={20} />}
+              title="No matching audit log entries"
+              description="Try clearing your filters or perform a cryptography action in one of the modules."
+              action={
+                <Button variant="secondary" size="sm" onClick={resetFilters}>
+                  Reset All Filters
+                </Button>
+              }
+            />
+          }
+        />
 
         <div
           style={{
@@ -451,27 +519,27 @@ export function ReportsPage() {
             Showing page {pagination.page} of {Math.max(pagination.totalPages, 1)} ({pagination.total} entries)
           </span>
           <div className="btn-group">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={pagination.page <= 1 || loading}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
             >
               <ChevronLeft size={14} />
               <span>Previous</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={pagination.page >= pagination.totalPages || loading}
               onClick={() => setPage((p) => p + 1)}
             >
               <span>Next</span>
               <ChevronRight size={14} />
-            </button>
+            </Button>
           </div>
         </div>
-      </section>
+      </Card>
     </>
   );
 }

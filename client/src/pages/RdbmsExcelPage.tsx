@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Database,
   Download,
@@ -9,9 +9,24 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { apiClient, triggerBrowserDownload } from '../api/client';
 import { PassphraseInput } from '../components/PassphraseInput';
 import { StatusBanner, type BannerVariant } from '../components/StatusBanner';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  DataTable,
+  Dropzone,
+  EmptyState,
+  FingerprintBadge,
+  Input,
+  Select,
+  type DataTableColumn,
+  type SelectOption,
+} from '../components/ui';
 import type { FileRecord, RdbmsPreviewResponse, RdbmsTableInfo } from '../types/api';
 import { formatBytes, formatTimestamp, getErrorMessage } from '../utils/format';
 
@@ -26,17 +41,20 @@ export function RdbmsExcelPage() {
   // Export + Encrypt state
   const [exportPassphrase, setExportPassphrase] = useState('');
   const [filenamePrefix, setFilenamePrefix] = useState('');
+  const [exportErrors, setExportErrors] = useState<{ table?: string; passphrase?: string }>({});
   const [exporting, setExporting] = useState(false);
 
   // Upload .xlsx.enc decrypt state
   const [uploadEncFile, setUploadEncFile] = useState<File | null>(null);
   const [uploadEncPassphrase, setUploadEncPassphrase] = useState('');
+  const [uploadErrors, setUploadErrors] = useState<{ file?: string; passphrase?: string }>({});
   const [decryptingUpload, setDecryptingUpload] = useState(false);
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 
   // Stored export decrypt modal
   const [modalExport, setModalExport] = useState<FileRecord | null>(null);
   const [modalPassphrase, setModalPassphrase] = useState('');
+  const [modalError, setModalError] = useState<string | undefined>(undefined);
   const [modalDecrypting, setModalDecrypting] = useState(false);
 
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -94,14 +112,20 @@ export function RdbmsExcelPage() {
     }
   }, [selectedTable, loadPreview]);
 
+  const tableOptions: Array<SelectOption<string>> = useMemo(
+    () => tables.map((t) => ({ value: t.name, label: `${t.name} (${t.rowCount} rows)` })),
+    [tables]
+  );
+
   const handleExportEncrypt = async (e: FormEvent) => {
     e.preventDefault();
     setBanner(null);
 
-    if (!selectedTable || !exportPassphrase) {
-      setBanner({ variant: 'error', message: 'Select an RDBMS table and enter an encryption passphrase.' });
-      return;
-    }
+    const next: { table?: string; passphrase?: string } = {};
+    if (!selectedTable) next.table = 'Select a source RDBMS table.';
+    if (!exportPassphrase) next.passphrase = 'Enter an encryption passphrase.';
+    setExportErrors(next);
+    if (Object.keys(next).length > 0) return;
 
     setExporting(true);
     try {
@@ -113,11 +137,14 @@ export function RdbmsExcelPage() {
         variant: 'success',
         message: `Generated .xlsx from "${selectedTable}" and encrypted as "${res.file.originalFilename}" (key ${res.file.keyFingerprint}).`,
       });
+      toast.success(`Exported & encrypted "${res.file.originalFilename}"`);
       setExportPassphrase('');
       setFilenamePrefix('');
       await loadExports();
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Failed to export and encrypt RDBMS table.') });
+      const msg = getErrorMessage(err, 'Failed to export and encrypt RDBMS table.');
+      setBanner({ variant: 'error', message: msg });
+      toast.error(msg);
     } finally {
       setExporting(false);
     }
@@ -132,9 +159,11 @@ export function RdbmsExcelPage() {
         `${item.originalFilename}.enc`
       );
       triggerBrowserDownload(downloaded.blob, downloaded.filename);
-      setBanner({ variant: 'info', message: `Downloaded encrypted Excel artifact "${downloaded.filename}".` });
+      toast.info(`Downloaded "${downloaded.filename}"`);
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Failed to download encrypted artifact.') });
+      const msg = getErrorMessage(err, 'Failed to download encrypted artifact.');
+      setBanner({ variant: 'error', message: msg });
+      toast.error(msg);
     } finally {
       setBusyId(null);
     }
@@ -143,7 +172,12 @@ export function RdbmsExcelPage() {
   const handleDecryptStored = async (e: FormEvent) => {
     e.preventDefault();
     if (!modalExport) return;
+    if (!modalPassphrase) {
+      setModalError('Enter the matching decryption passphrase.');
+      return;
+    }
 
+    setModalError(undefined);
     setModalDecrypting(true);
     try {
       const downloaded = await apiClient.decryptStoredExcelExport(
@@ -152,6 +186,7 @@ export function RdbmsExcelPage() {
         modalExport.originalFilename
       );
       triggerBrowserDownload(downloaded.blob, downloaded.filename);
+      toast.success(`Restored "${downloaded.filename}"`);
       setBanner({
         variant: 'success',
         message: `Decrypted and downloaded Excel workbook "${downloaded.filename}".`,
@@ -159,7 +194,9 @@ export function RdbmsExcelPage() {
       setModalExport(null);
       setModalPassphrase('');
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Invalid passphrase or corrupted Excel artifact.') });
+      const msg = getErrorMessage(err, 'Invalid passphrase or corrupted Excel artifact.');
+      setModalError(msg);
+      toast.error(msg);
     } finally {
       setModalDecrypting(false);
     }
@@ -169,28 +206,135 @@ export function RdbmsExcelPage() {
     e.preventDefault();
     setBanner(null);
 
-    if (!uploadEncFile || !uploadEncPassphrase) {
-      setBanner({ variant: 'error', message: 'Select an encrypted .xlsx.enc file and enter its passphrase.' });
-      return;
-    }
+    const next: { file?: string; passphrase?: string } = {};
+    if (!uploadEncFile) next.file = 'Choose or drop an encrypted .xlsx.enc file.';
+    if (!uploadEncPassphrase) next.passphrase = 'Enter the decryption passphrase.';
+    setUploadErrors(next);
+    if (Object.keys(next).length > 0 || !uploadEncFile) return;
 
     setDecryptingUpload(true);
+    setUploadProgress(40);
+    const timer = setInterval(() => {
+      setUploadProgress((prev) => (prev !== null && prev < 88 ? prev + 12 : prev));
+    }, 180);
+
     try {
       const downloaded = await apiClient.decryptUploadedExcel(uploadEncFile, uploadEncPassphrase);
+      setUploadProgress(100);
       triggerBrowserDownload(downloaded.blob, downloaded.filename);
+      toast.success(`Restored "${downloaded.filename}"`);
       setBanner({
         variant: 'success',
         message: `Restored and downloaded Excel workbook "${downloaded.filename}".`,
       });
       setUploadEncFile(null);
       setUploadEncPassphrase('');
-      if (uploadInputRef.current) uploadInputRef.current.value = '';
     } catch (err) {
-      setBanner({ variant: 'error', message: getErrorMessage(err, 'Failed to decrypt uploaded Excel artifact.') });
+      const msg = getErrorMessage(err, 'Failed to decrypt uploaded Excel artifact.');
+      setBanner({ variant: 'error', message: msg });
+      toast.error(msg);
     } finally {
+      clearInterval(timer);
       setDecryptingUpload(false);
+      setTimeout(() => setUploadProgress(null), 350);
     }
   };
+
+  const previewColumns: Array<DataTableColumn<Record<string, unknown>>> = useMemo(
+    () =>
+      (preview?.columns ?? []).map((col) => ({
+        key: col,
+        header: col,
+        sortValue: (row) => {
+          const val = row[col];
+          return typeof val === 'number' ? val : String(val ?? '');
+        },
+        render: (row) => (
+          <span className="mono" style={{ fontSize: 12 }}>
+            {row[col] === null || row[col] === undefined ? '—' : String(row[col])}
+          </span>
+        ),
+      })),
+    [preview?.columns]
+  );
+
+  const exportColumns: Array<DataTableColumn<FileRecord>> = useMemo(
+    () => [
+      {
+        key: 'originalFilename',
+        header: 'Workbook Filename',
+        sortValue: (f) => f.originalFilename,
+        render: (item) => (
+          <span className="mono" style={{ fontWeight: 600 }}>
+            {item.originalFilename}
+          </span>
+        ),
+      },
+      {
+        key: 'sourceTable',
+        header: 'Source Table',
+        sortValue: (f) => f.sourceTable ?? '',
+        render: (item) => <Badge variant="amber">{item.sourceTable ?? 'rdbms'}</Badge>,
+      },
+      {
+        key: 'originalSizeBytes',
+        header: 'Original / Encrypted',
+        sortValue: (f) => f.originalSizeBytes,
+        render: (item) => (
+          <span className="mono" style={{ fontSize: 12 }}>
+            {formatBytes(item.originalSizeBytes)} / {formatBytes(item.encryptedSizeBytes)}
+          </span>
+        ),
+      },
+      {
+        key: 'keyFingerprint',
+        header: 'Key Fingerprint',
+        render: (item) => <FingerprintBadge fingerprint={item.keyFingerprint} />,
+      },
+      {
+        key: 'createdAt',
+        header: 'Created',
+        sortValue: (f) => f.createdAt,
+        render: (item) => (
+          <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {formatTimestamp(item.createdAt)}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Actions',
+        render: (item) => (
+          <div className="btn-group">
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busyId === item.id}
+              onClick={() => void handleDownloadEncrypted(item)}
+              title="Download encrypted .xlsx.enc artifact"
+            >
+              <Download size={13} />
+              <span>.enc</span>
+            </Button>
+            <Button
+              variant="emerald"
+              size="sm"
+              disabled={busyId === item.id}
+              onClick={() => {
+                setModalExport(item);
+                setModalPassphrase('');
+                setModalError(undefined);
+              }}
+            >
+              <Unlock size={13} />
+              <span>Decrypt .xlsx</span>
+            </Button>
+          </div>
+        ),
+      },
+    ],
+    [busyId]
+  );
 
   return (
     <>
@@ -203,10 +347,10 @@ export function RdbmsExcelPage() {
             <span className="mono">.xlsx.enc</span> artifacts back to Excel.
           </p>
         </div>
-        <button type="button" className="btn btn-secondary" onClick={() => void loadInitial()} disabled={loadingTables}>
+        <Button variant="secondary" loading={loadingTables} onClick={() => void loadInitial()}>
           <RefreshCw size={15} />
           <span>Refresh Tables</span>
-        </button>
+        </Button>
       </div>
 
       {banner && (
@@ -217,301 +361,233 @@ export function RdbmsExcelPage() {
         />
       )}
 
-      {/* Table Selector & Export Action */}
       <div className="grid-2">
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">
-                <Database size={18} style={{ color: 'var(--accent-cyan-hover)' }} />
+        <Card>
+          <CardHeader
+            title={
+              <>
+                <Database size={18} style={{ color: 'var(--accent-cyan)' }} />
                 <span>Export &amp; Encrypt RDBMS Table</span>
-              </h2>
-              <p className="card-subtitle">Select an allowlisted database table to convert to .xlsx and encrypt.</p>
-            </div>
-          </div>
+              </>
+            }
+            subtitle="Select an allowlisted database table to convert to .xlsx and encrypt."
+          />
 
-          <form className="form-stack" onSubmit={handleExportEncrypt}>
+          <form className="form-stack" noValidate onSubmit={handleExportEncrypt}>
             <div className="form-row">
-              <div className="field">
-                <label className="field-label" htmlFor="rdbms-table-select">
-                  Source RDBMS Table
-                </label>
-                <select
-                  id="rdbms-table-select"
-                  className="select mono"
-                  value={selectedTable}
-                  onChange={(e) => setSelectedTable(e.target.value)}
-                  disabled={loadingTables || tables.length === 0}
-                >
-                  {tables.map((t) => (
-                    <option key={t.name} value={t.name}>
-                      {t.name} ({t.rowCount} rows)
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <Select
+                id="rdbms-table-select"
+                label="Source RDBMS Table"
+                value={selectedTable}
+                options={tableOptions}
+                onChange={(val) => {
+                  setSelectedTable(val);
+                  if (exportErrors.table) setExportErrors((p) => ({ ...p, table: undefined }));
+                }}
+                placeholder="Choose table..."
+                disabled={loadingTables || tables.length === 0}
+                error={exportErrors.table}
+              />
 
-              <div className="field">
-                <label className="field-label" htmlFor="rdbms-filename-prefix">
-                  Filename Prefix (Optional)
-                </label>
-                <input
-                  id="rdbms-filename-prefix"
-                  type="text"
-                  className="input mono"
-                  placeholder={selectedTable || 'export'}
-                  value={filenamePrefix}
-                  onChange={(e) => setFilenamePrefix(e.target.value)}
-                />
-              </div>
+              <Input
+                id="rdbms-filename-prefix"
+                type="text"
+                label="Filename Prefix (Optional)"
+                className="mono"
+                placeholder={selectedTable || 'export'}
+                value={filenamePrefix}
+                onChange={(e) => setFilenamePrefix(e.target.value)}
+              />
             </div>
 
             <PassphraseInput
               id="rdbms-export-passphrase"
               label="Encryption Passphrase"
               value={exportPassphrase}
-              onChange={setExportPassphrase}
+              onChange={(val) => {
+                setExportPassphrase(val);
+                if (exportErrors.passphrase) setExportErrors((p) => ({ ...p, passphrase: undefined }));
+              }}
               placeholder="Passphrase to encrypt generated .xlsx"
+              showStrength
+              error={exportErrors.passphrase}
             />
 
-            <button type="submit" className="btn btn-primary" disabled={exporting || !selectedTable}>
-              <Lock size={15} />
-              <span>{exporting ? 'Generating & Encrypting .xlsx...' : 'Export to .xlsx & Encrypt'}</span>
-            </button>
-          </form>
-        </section>
-
-        {/* Decrypt Uploaded .xlsx.enc */}
-        <section className="card">
-          <div className="card-header">
             <div>
-              <h2 className="card-title">
+              <Button type="submit" variant="primary" loading={exporting} disabled={!selectedTable}>
+                {!exporting && <Lock size={15} />}
+                <span>{exporting ? 'Generating & Encrypting .xlsx...' : 'Export to .xlsx & Encrypt'}</span>
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title={
+              <>
                 <FileSpreadsheet size={18} style={{ color: 'var(--accent-emerald)' }} />
                 <span>Decrypt Uploaded .xlsx.enc</span>
-              </h2>
-              <p className="card-subtitle">Upload an encrypted .xlsx.enc file to restore the downloadable .xlsx workbook.</p>
-            </div>
-          </div>
+              </>
+            }
+            subtitle="Upload an encrypted .xlsx.enc file to restore the downloadable .xlsx workbook."
+          />
 
-          <form className="form-stack" onSubmit={handleDecryptUpload}>
-            <div className="field">
-              <label className="field-label" htmlFor="rdbms-decrypt-upload-file">
-                <span>Encrypted Excel Artifact (.xlsx.enc)</span>
-                {uploadEncFile && (
-                  <span className="field-hint mono">{formatBytes(uploadEncFile.size)}</span>
-                )}
-              </label>
-              <input
-                ref={uploadInputRef}
-                id="rdbms-decrypt-upload-file"
-                type="file"
-                className="input"
-                onChange={(e) => setUploadEncFile(e.target.files?.[0] ?? null)}
-                required
-              />
-            </div>
+          <form className="form-stack" noValidate onSubmit={handleDecryptUpload}>
+            <Dropzone
+              id="rdbms-decrypt-upload-file"
+              label="Encrypted Excel Artifact (.xlsx.enc)"
+              file={uploadEncFile}
+              onFileSelect={(f) => {
+                setUploadEncFile(f);
+                if (uploadErrors.file) setUploadErrors((p) => ({ ...p, file: undefined }));
+              }}
+              accept=".enc,application/octet-stream"
+              hint="Accepts .xlsx.enc files (max 25 MB)"
+              progress={uploadProgress}
+              error={uploadErrors.file}
+              disabled={decryptingUpload}
+            />
 
             <PassphraseInput
               id="rdbms-decrypt-upload-passphrase"
               label="Decryption Passphrase"
               value={uploadEncPassphrase}
-              onChange={setUploadEncPassphrase}
+              onChange={(val) => {
+                setUploadEncPassphrase(val);
+                if (uploadErrors.passphrase) setUploadErrors((p) => ({ ...p, passphrase: undefined }));
+              }}
               placeholder="Passphrase used during export"
+              error={uploadErrors.passphrase}
             />
 
-            <button type="submit" className="btn btn-emerald" disabled={decryptingUpload}>
-              <Unlock size={15} />
-              <span>{decryptingUpload ? 'Restoring .xlsx...' : 'Decrypt & Download .xlsx'}</span>
-            </button>
+            <div>
+              <Button type="submit" variant="emerald" loading={decryptingUpload}>
+                {!decryptingUpload && <Unlock size={15} />}
+                <span>{decryptingUpload ? 'Restoring .xlsx...' : 'Decrypt & Download .xlsx'}</span>
+              </Button>
+            </div>
           </form>
-        </section>
+        </Card>
       </div>
 
-      {/* Live RDBMS Preview */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">
-              <Table2 size={18} style={{ color: 'var(--accent-cyan-hover)' }} />
+      <Card>
+        <CardHeader
+          title={
+            <>
+              <Table2 size={18} style={{ color: 'var(--accent-cyan)' }} />
               <span>Table Preview: {preview?.tableName ?? selectedTable ?? '—'}</span>
-            </h2>
-            <p className="card-subtitle">
-              {preview
-                ? `Showing ${preview.rows.length} of ${preview.totalRows} rows (${preview.columns.length} columns)`
-                : 'Select a table to inspect its rows prior to Excel export.'}
-            </p>
-          </div>
-          {selectedTable && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => void loadPreview(selectedTable)}
-              disabled={loadingPreview}
-            >
+            </>
+          }
+          subtitle={
+            preview
+              ? `Showing ${preview.rows.length} of ${preview.totalRows} rows (${preview.columns.length} columns)`
+              : 'Select a table to inspect its rows prior to Excel export.'
+          }
+          actions={
+            selectedTable ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={loadingPreview}
+                onClick={() => void loadPreview(selectedTable)}
+              >
+                <RefreshCw size={14} />
+                <span>Reload Preview</span>
+              </Button>
+            ) : undefined
+          }
+        />
+
+        <DataTable
+          columns={previewColumns}
+          rows={preview?.rows ?? []}
+          rowKey={(_row, idx) => `${selectedTable}-${idx}`}
+          loading={loadingPreview}
+          emptyState={
+            <EmptyState
+              icon={<Database size={20} />}
+              title="No preview rows available"
+              description="Select a seeded RDBMS table above to inspect its columns and rows."
+            />
+          }
+        />
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Encrypted Excel Exports"
+          subtitle="Stored encrypted .xlsx workbooks generated from RDBMS tables."
+          actions={
+            <Button variant="secondary" size="sm" onClick={() => void loadExports()}>
               <RefreshCw size={14} />
-              <span>Reload Preview</span>
-            </button>
-          )}
-        </div>
+              <span>Refresh</span>
+            </Button>
+          }
+        />
 
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                {(preview?.columns ?? []).map((col) => (
-                  <th key={col}>{col}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {!preview || preview.rows.length === 0 ? (
-                <tr>
-                  <td colSpan={Math.max(preview?.columns.length ?? 1, 1)} className="empty-state">
-                    {loadingPreview ? 'Loading table rows...' : 'No rows available in this table.'}
-                  </td>
-                </tr>
-              ) : (
-                preview.rows.map((row, idx) => (
-                  <tr key={idx}>
-                    {preview.columns.map((col) => (
-                      <td key={col} className="mono" style={{ fontSize: 12 }}>
-                        {row[col] === null || row[col] === undefined ? '—' : String(row[col])}
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* Stored Encrypted Excel Exports */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Encrypted Excel Exports</h2>
-            <p className="card-subtitle">Stored encrypted .xlsx workbooks generated from RDBMS tables.</p>
-          </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadExports()}>
-            <RefreshCw size={14} />
-            <span>Refresh</span>
-          </button>
-        </div>
-
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Workbook Filename</th>
-                <th>Source Table</th>
-                <th>Original / Encrypted</th>
-                <th>Key Fingerprint</th>
-                <th>Created</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {exportsList.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="empty-state">
-                    No encrypted Excel exports yet. Export a table above to create one.
-                  </td>
-                </tr>
-              ) : (
-                exportsList.map((item) => (
-                  <tr key={item.id}>
-                    <td className="mono" style={{ fontWeight: 600 }}>
-                      {item.originalFilename}
-                    </td>
-                    <td>
-                      <span className="badge badge-amber">{item.sourceTable ?? 'rdbms'}</span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
-                      {formatBytes(item.originalSizeBytes)} / {formatBytes(item.encryptedSizeBytes)}
-                    </td>
-                    <td>
-                      <span className="fingerprint">{item.keyFingerprint}</span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {formatTimestamp(item.createdAt)}
-                    </td>
-                    <td>
-                      <div className="btn-group">
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => void handleDownloadEncrypted(item)}
-                          disabled={busyId === item.id}
-                          title="Download encrypted .xlsx.enc artifact"
-                        >
-                          <Download size={13} />
-                          <span>.enc</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-emerald btn-sm"
-                          onClick={() => {
-                            setModalExport(item);
-                            setModalPassphrase('');
-                          }}
-                          disabled={busyId === item.id}
-                        >
-                          <Unlock size={13} />
-                          <span>Decrypt .xlsx</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+        <DataTable
+          columns={exportColumns}
+          rows={exportsList}
+          rowKey={(item) => item.id}
+          initialSortKey="createdAt"
+          initialSortDir="desc"
+          emptyState={
+            <EmptyState
+              icon={<FileSpreadsheet size={20} />}
+              title="No encrypted Excel exports yet"
+              description="Use Export & Encrypt RDBMS Table above to generate a protected .xlsx workbook."
+            />
+          }
+        />
+      </Card>
 
       {modalExport && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="decrypt-excel-modal-title">
           <div className="modal-card">
-            <div className="card-header">
+            <div className="ui-card-header">
               <div>
-                <h3 id="decrypt-excel-modal-title" className="card-title">
+                <h3 id="decrypt-excel-modal-title" className="ui-card-title">
                   Decrypt to .xlsx Workbook
                 </h3>
-                <p className="card-subtitle mono">{modalExport.originalFilename}</p>
+                <p className="ui-card-subtitle mono">{modalExport.originalFilename}</p>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => setModalExport(null)}
                 aria-label="Close modal"
               >
                 <X size={15} />
-              </button>
+              </Button>
             </div>
 
-            <form className="form-stack" onSubmit={handleDecryptStored}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: 'var(--text-secondary)' }}>
+            <form className="form-stack" noValidate onSubmit={handleDecryptStored}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: 'var(--text-muted)' }}>
                 <span>Key Fingerprint:</span>
-                <span className="fingerprint">{modalExport.keyFingerprint}</span>
+                <FingerprintBadge fingerprint={modalExport.keyFingerprint} />
               </div>
 
               <PassphraseInput
                 id="modal-excel-passphrase"
                 label="Decryption Passphrase"
                 value={modalPassphrase}
-                onChange={setModalPassphrase}
+                onChange={(val) => {
+                  setModalPassphrase(val);
+                  if (modalError) setModalError(undefined);
+                }}
                 placeholder="Enter matching passphrase"
+                error={modalError}
               />
 
               <div className="btn-group" style={{ justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setModalExport(null)}>
+                <Button variant="secondary" onClick={() => setModalExport(null)}>
                   Cancel
-                </button>
-                <button type="submit" className="btn btn-emerald" disabled={modalDecrypting}>
-                  <FileSpreadsheet size={14} />
+                </Button>
+                <Button type="submit" variant="emerald" loading={modalDecrypting}>
+                  {!modalDecrypting && <FileSpreadsheet size={14} />}
                   <span>{modalDecrypting ? 'Decrypting...' : 'Decrypt & Download .xlsx'}</span>
-                </button>
+                </Button>
               </div>
             </form>
           </div>

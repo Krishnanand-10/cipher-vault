@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Activity,
   ArrowUpRight,
   BarChart3,
   FileLock2,
@@ -9,9 +10,28 @@ import {
   RefreshCw,
   Table2,
 } from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { apiClient } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { StatusBanner } from '../components/StatusBanner';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  DataTable,
+  EmptyState,
+  FingerprintBadge,
+  type DataTableColumn,
+} from '../components/ui';
 import type { AuditLogRecord, ReportSummaryResponse } from '../types/api';
 import { formatBytes, formatTimestamp, getErrorMessage } from '../utils/format';
 
@@ -60,13 +80,13 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadOverview = async () => {
+  const loadOverview = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [summaryRes, logsRes] = await Promise.all([
         apiClient.getReportSummary({ scope: 'all' }),
-        apiClient.getAuditLogs({ scope: 'all', page: 1, pageSize: 6 }),
+        apiClient.getAuditLogs({ scope: 'all', page: 1, pageSize: 8 }),
       ]);
       setSummary(summaryRes);
       setRecentLogs(logsRes.logs);
@@ -75,19 +95,87 @@ export function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadOverview();
-  }, []);
+  }, [loadOverview]);
 
   const totals = summary?.totals;
+  const encryptShare =
+    totals && totals.totalOperations > 0
+      ? Math.round((totals.encryptions / totals.totalOperations) * 100)
+      : 0;
+  const decryptShare =
+    totals && totals.totalOperations > 0 ? 100 - encryptShare : 0;
+  const successRate =
+    totals && totals.totalOperations > 0
+      ? Math.round((totals.succeeded / totals.totalOperations) * 100)
+      : 100;
+
+  // Server returns byDate ordered chronologically (ORDER BY date ASC)
+  const chartData = summary?.byDate ?? [];
+
+  const columns: Array<DataTableColumn<AuditLogRecord>> = useMemo(
+    () => [
+      {
+        key: 'operation',
+        header: 'Operation',
+        sortValue: (r) => r.operation,
+        render: (log) => (
+          <Badge variant={log.operation === 'encrypt' ? 'cyan' : 'emerald'}>{log.operation}</Badge>
+        ),
+      },
+      {
+        key: 'sourceType',
+        header: 'Source',
+        sortValue: (r) => r.sourceType,
+        render: (log) => <Badge variant="slate">{log.sourceType}</Badge>,
+      },
+      {
+        key: 'artifactName',
+        header: 'Artifact',
+        sortValue: (r) => r.artifactName,
+        render: (log) => <span className="mono">{log.artifactName}</span>,
+      },
+      {
+        key: 'fingerprint',
+        header: 'Key Fingerprint',
+        render: (log) => <FingerprintBadge fingerprint={log.keyFingerprint} />,
+      },
+      {
+        key: 'userEmail',
+        header: 'User',
+        sortValue: (r) => r.userEmail,
+        render: (log) => log.userEmail,
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        sortValue: (r) => r.status,
+        render: (log) => (
+          <Badge variant={log.status === 'success' ? 'emerald' : 'rose'}>{log.status}</Badge>
+        ),
+      },
+      {
+        key: 'createdAt',
+        header: 'Timestamp',
+        sortValue: (r) => r.createdAt,
+        render: (log) => (
+          <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {formatTimestamp(log.createdAt)}
+          </span>
+        ),
+      },
+    ],
+    []
+  );
 
   return (
     <>
       <div className="page-header">
         <div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 8 }}>
             <span className="status-badge">
               <span className="status-pulse-dot" aria-hidden="true" />
               <span>Vault Active</span>
@@ -97,13 +185,31 @@ export function DashboardPage() {
           </div>
           <h1>Welcome back, {user?.displayName}</h1>
           <p>
-            Manage end-to-end authenticated encryption across plain text, vault files, encrypted mail, and RDBMS Excel exports from one obsidian workspace.
+            Manage end-to-end AES-256-GCM encryption across plain text, vault files, mail, and RDBMS Excel exports.
           </p>
         </div>
-        <button type="button" className="btn btn-secondary" onClick={loadOverview} disabled={loading}>
-          <RefreshCw size={15} />
-          <span>{loading ? 'Refreshing...' : 'Refresh Stats'}</span>
-        </button>
+        <div className="btn-group">
+          <Link to="/text" className="ui-btn ui-btn-primary ui-btn-sm">
+            <KeyRound size={14} />
+            <span>Encrypt Text</span>
+          </Link>
+          <Link to="/files" className="ui-btn ui-btn-secondary ui-btn-sm">
+            <FileLock2 size={14} />
+            <span>Upload File</span>
+          </Link>
+          <Link to="/mail" className="ui-btn ui-btn-secondary ui-btn-sm">
+            <MailCheck size={14} />
+            <span>Compose Mail</span>
+          </Link>
+          <Link to="/rdbms" className="ui-btn ui-btn-secondary ui-btn-sm">
+            <Table2 size={14} />
+            <span>Export RDBMS</span>
+          </Link>
+          <Button variant="secondary" size="sm" loading={loading} onClick={() => void loadOverview()}>
+            <RefreshCw size={14} />
+            <span>Refresh</span>
+          </Button>
+        </div>
       </div>
 
       {error && <StatusBanner variant="error" message={error} onDismiss={() => setError(null)} />}
@@ -112,40 +218,123 @@ export function DashboardPage() {
         <div className="kpi-card">
           <span className="kpi-label">Total Operations</span>
           <span className="kpi-value">{totals ? totals.totalOperations : '—'}</span>
-          <span className="kpi-meta">All audited encrypt &amp; decrypt events</span>
+          <span className="kpi-meta">
+            Volume: {totals ? formatBytes(totals.totalBytesProcessed) : '—'} processed
+          </span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">Encryptions</span>
-          <span className="kpi-value" style={{ color: '#ffffff' }}>
+          <span className="kpi-value" style={{ color: 'var(--chart-enc)' }}>
             {totals ? totals.encryptions : '—'}
           </span>
-          <span className="kpi-meta">Text, files, mail &amp; Excel</span>
+          <span className="kpi-meta">{encryptShare}% of total operations</span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">Decryptions</span>
-          <span className="kpi-value" style={{ color: 'var(--accent-emerald)' }}>
+          <span className="kpi-value" style={{ color: 'var(--chart-dec)' }}>
             {totals ? totals.decryptions : '—'}
           </span>
-          <span className="kpi-meta">Restored &amp; verified artifacts</span>
+          <span className="kpi-meta">{decryptShare}% of total operations</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Success / Failed</span>
-          <span className="kpi-value">
-            {totals ? `${totals.succeeded} / ${totals.failed}` : '—'}
-          </span>
+          <span className="kpi-label">Success Rate</span>
+          <span className="kpi-value">{totals ? `${successRate}%` : '—'}</span>
           <span className="kpi-meta">
-            Volume: {totals ? formatBytes(totals.totalBytesProcessed) : '—'}
+            {totals ? `${totals.succeeded} succeeded · ${totals.failed} failed` : 'Loading...'}
           </span>
         </div>
       </section>
 
+      <Card>
+        <CardHeader
+          title={
+            <>
+              <Activity size={18} style={{ color: 'var(--chart-enc)' }} />
+              <span>Encrypt vs Decrypt Activity Over Time</span>
+            </>
+          }
+          subtitle="Daily cryptography operations tracked across text, vault files, mail, and Excel exports."
+          actions={
+            <Link to="/reports" className="ui-btn ui-btn-secondary ui-btn-sm">
+              <span>Full Reports</span>
+              <ArrowUpRight size={14} />
+            </Link>
+          }
+        />
+
+        {chartData.length === 0 ? (
+          <EmptyState
+            icon={<BarChart3 size={20} />}
+            title="No time-series activity yet"
+            description="Run a text encryption, file vault upload, encrypted mail send, or RDBMS export to populate this chart."
+            action={
+              <Link to="/text" className="ui-btn ui-btn-primary ui-btn-sm">
+                Start in Text Cryptification
+              </Link>
+            }
+          />
+        ) : (
+          <div style={{ width: '100%', height: 240 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="dashEncGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="var(--chart-enc)" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="var(--chart-enc)" stopOpacity={0.02} />
+                  </linearGradient>
+                  <linearGradient id="dashDecGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="var(--chart-dec)" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="var(--chart-dec)" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                  stroke="var(--border-subtle)"
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                  stroke="var(--border-subtle)"
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-strong)',
+                    borderRadius: 8,
+                    color: 'var(--text-primary)',
+                    fontSize: 12,
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="encryptions"
+                  name="Encryptions"
+                  stroke="var(--chart-enc)"
+                  strokeWidth={2}
+                  fillOpacity={1}
+                  fill="url(#dashEncGrad)"
+                />
+                <Area
+                  type="monotone"
+                  dataKey="decryptions"
+                  name="Decryptions"
+                  stroke="var(--chart-dec)"
+                  strokeWidth={2}
+                  fillOpacity={1}
+                  fill="url(#dashDecGrad)"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </Card>
+
       <section>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-          <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700, letterSpacing: '-0.02em' }}>
-            Security Modules
-          </h2>
-          <span className="field-hint mono">{QUICK_MODULES.length} modules ready</span>
-        </div>
+        <h2 style={{ margin: '0 0 12px', fontSize: 16, fontWeight: 700, letterSpacing: '-0.015em' }}>
+          Security Modules
+        </h2>
         <div className="grid-3">
           {QUICK_MODULES.map((mod) => {
             const Icon = mod.icon;
@@ -157,8 +346,8 @@ export function DashboardPage() {
                   </div>
                   <span className="skill-badge">{mod.tag}</span>
                 </div>
-                <div style={{ fontWeight: 700, fontSize: 15, color: '#ffffff' }}>{mod.title}</div>
-                <div style={{ fontSize: 13, color: 'var(--muted-foreground)', flex: 1 }}>{mod.desc}</div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{mod.title}</div>
+                <div style={{ fontSize: 13, color: 'var(--text-muted)', flex: 1 }}>{mod.desc}</div>
                 <div
                   style={{
                     display: 'inline-flex',
@@ -166,7 +355,7 @@ export function DashboardPage() {
                     gap: 5,
                     fontSize: 12,
                     fontWeight: 600,
-                    color: '#ffffff',
+                    color: 'var(--text-primary)',
                     marginTop: 4,
                   }}
                 >
@@ -179,65 +368,33 @@ export function DashboardPage() {
         </div>
       </section>
 
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Recent Audit Activity</h2>
-            <p className="card-subtitle">Latest encryption and decryption events recorded in SQLite.</p>
-          </div>
-          <Link to="/reports" className="btn btn-secondary btn-sm">
-            <span>View Full Reports</span>
-            <ArrowUpRight size={14} />
-          </Link>
-        </div>
-
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Operation</th>
-                <th>Source</th>
-                <th>Artifact</th>
-                <th>User</th>
-                <th>Status</th>
-                <th>Timestamp</th>
-              </tr>
-            </thead>
-            <tbody>
-              {recentLogs.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="empty-state">
-                    {loading ? 'Loading recent events...' : 'No audit events recorded yet.'}
-                  </td>
-                </tr>
-              ) : (
-                recentLogs.map((log) => (
-                  <tr key={log.id}>
-                    <td>
-                      <span className={`badge ${log.operation === 'encrypt' ? 'badge-cyan' : 'badge-emerald'}`}>
-                        {log.operation}
-                      </span>
-                    </td>
-                    <td>
-                      <span className="badge badge-slate">{log.sourceType}</span>
-                    </td>
-                    <td className="mono">{log.artifactName}</td>
-                    <td>{log.userEmail}</td>
-                    <td>
-                      <span className={`badge ${log.status === 'success' ? 'badge-emerald' : 'badge-rose'}`}>
-                        {log.status}
-                      </span>
-                    </td>
-                    <td className="mono" style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>
-                      {formatTimestamp(log.createdAt)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <Card>
+        <CardHeader
+          title="Recent Audit Activity"
+          subtitle="Latest encryption and decryption events recorded in SQLite."
+          actions={
+            <Link to="/reports" className="ui-btn ui-btn-secondary ui-btn-sm">
+              <span>View Full Reports</span>
+              <ArrowUpRight size={14} />
+            </Link>
+          }
+        />
+        <DataTable
+          columns={columns}
+          rows={recentLogs}
+          rowKey={(row) => row.id}
+          loading={loading}
+          initialSortKey="createdAt"
+          initialSortDir="desc"
+          emptyState={
+            <EmptyState
+              icon={<Activity size={20} />}
+              title="No audit activity recorded yet"
+              description="Perform an encryption or decryption to see live audit telemetry."
+            />
+          }
+        />
+      </Card>
     </>
   );
 }
