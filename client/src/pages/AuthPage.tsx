@@ -46,16 +46,33 @@ export function AuthPage() {
   return (
     <div className="auth-page">
       <div className="auth-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div className="brand-icon">
-            <ShieldCheck size={22} />
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="brand-glow-ring">
+              <div className="brand-icon">
+                <ShieldCheck size={20} />
+              </div>
+            </div>
+            <div>
+              <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 700, letterSpacing: '-0.03em' }}>
+                Cipher Vault
+              </h1>
+              <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted-foreground)' }}>
+                Cryptographic Vault, Mail &amp; RDBMS Suite
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>Cipher Vault</h1>
-            <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--text-secondary)' }}>
-              AES-256-GCM Encryption, Vault, Mail &amp; RDBMS Excel Suite
-            </p>
-          </div>
+
+          <span className="status-badge">
+            <span className="status-pulse-dot" aria-hidden="true" />
+            <span>Online</span>
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <span className="skill-badge">AES-256-GCM</span>
+          <span className="skill-badge">scrypt KDF</span>
+          <span className="skill-badge">CV1 / CVF1</span>
         </div>
 
         <div className="tabs" role="tablist" aria-label="Authentication mode" style={{ width: '100%' }}>

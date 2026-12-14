@@ -58,8 +58,10 @@ export function Layout() {
 
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="brand">
-          <div className="brand-icon">
-            <ShieldCheck size={20} />
+          <div className="brand-glow-ring">
+            <div className="brand-icon">
+              <ShieldCheck size={19} />
+            </div>
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="brand-title">Cipher Vault</div>
@@ -86,7 +88,7 @@ export function Layout() {
                 className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
                 onClick={() => setSidebarOpen(false)}
               >
-                <Icon size={18} />
+                <Icon size={17} />
                 <span>{item.label}</span>
               </NavLink>
             );
@@ -94,48 +96,55 @@ export function Layout() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="algo-chip">
-            <ShieldCheck size={14} />
-            <span>Zero-Key-Storage Mode</span>
+          <div className="status-badge">
+            <span className="status-pulse-dot" aria-hidden="true" />
+            <span>Zero-Key-Storage</span>
           </div>
-          <div className="field-hint" style={{ fontSize: 11 }}>
-            Passphrases are never saved. Keep your passphrase safe to decrypt stored artifacts.
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <span className="skill-badge">scrypt</span>
+            <span className="skill-badge">CV1</span>
+            <span className="skill-badge">CVF1</span>
+          </div>
+          <div className="field-hint" style={{ fontSize: 11, lineHeight: 1.45 }}>
+            Passphrases are never persisted. Verify artifacts using key fingerprints.
           </div>
         </div>
       </aside>
 
       <div className="main-column">
-        <header className="topbar">
-          <div className="topbar-left">
-            <button
-              type="button"
-              className="mobile-menu-btn"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation menu"
-            >
-              <Menu size={18} />
-            </button>
-            <div className="topbar-title">{currentNav?.label ?? 'Cipher Vault'}</div>
-          </div>
+        <div className="topbar-wrap">
+          <header className="topbar">
+            <div className="topbar-left">
+              <button
+                type="button"
+                className="mobile-menu-btn"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open navigation menu"
+              >
+                <Menu size={18} />
+              </button>
+              <div className="topbar-title">{currentNav?.label ?? 'Cipher Vault'}</div>
+            </div>
 
-          <div className="topbar-user">
-            {user && (
-              <div className="user-pill">
-                <div className="user-avatar" aria-hidden="true">
-                  {initials}
+            <div className="topbar-user">
+              {user && (
+                <div className="user-pill">
+                  <div className="user-avatar" aria-hidden="true">
+                    {initials}
+                  </div>
+                  <div className="user-meta">
+                    <span className="user-name">{user.displayName}</span>
+                    <span className="user-email">{user.email}</span>
+                  </div>
                 </div>
-                <div className="user-meta">
-                  <span className="user-name">{user.displayName}</span>
-                  <span className="user-email">{user.email}</span>
-                </div>
-              </div>
-            )}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={logout}>
-              <LogOut size={14} />
-              <span>Logout</span>
-            </button>
-          </div>
-        </header>
+              )}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={logout}>
+                <LogOut size={14} />
+                <span>Logout</span>
+              </button>
+            </div>
+          </header>
+        </div>
 
         <main className="page-content">
           <Outlet />
